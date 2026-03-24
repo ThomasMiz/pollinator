@@ -1,0 +1,5 @@
+# Compilation objects
+obj/*
+
+# Binary files
+bin/*
