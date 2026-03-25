@@ -128,6 +128,16 @@ TPollerEntry poller_register_fd(
     return p;
 }
 
+int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests) {
+    struct epoll_event ev;
+    ev.events = interests;
+    ev.data.ptr = entry;
+
+    // TODO: Avoid syscall if interests haven't changed
+
+    return epoll_ctl(entry->epollfd, EPOLL_CTL_MOD, entry->fd, &ev);
+}
+
 int poller_wait(TPoller poller, int timeout_ms) {
     int r = epoll_wait(
         poller->epollfd,
@@ -140,12 +150,12 @@ int poller_wait(TPoller poller, int timeout_ms) {
         struct epoll_event* event = &poller->epoll_event_buf[i];
         TPollerEntryInternal* entry = (TPollerEntryInternal*) event->data.ptr;
 
-        if ((event->events & EPOLLIN) != 0 && entry->handlers.onReadable != NULL) {
-            entry->handlers.onReadable(entry, entry->fd, entry->data);
+        if ((event->events & EPOLLIN) != 0 && entry->handlers.on_readable != NULL) {
+            entry->handlers.on_readable(entry, entry->fd, entry->data);
         }
 
-        if ((event->events & EPOLLOUT) != 0 && entry->handlers.onWriteable != NULL) {
-            entry->handlers.onWriteable(entry, entry->fd, entry->data);
+        if ((event->events & EPOLLOUT) != 0 && entry->handlers.on_writeable != NULL) {
+            entry->handlers.on_writeable(entry, entry->fd, entry->data);
         }
     }
 

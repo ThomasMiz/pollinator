@@ -7,6 +7,7 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include "poller.h"
+#include "echo.h"
 
 #include "../shared/util.h"
 
@@ -23,11 +24,14 @@ int main(int argc, const char* argv[]) {
     
     // Create the socket. We'll use IPv6 only, IPv6 has backwards compatibility with IPv4
     // so by using IPv6, we can also handle incoming IPv4 connections ;)
-    int serverSocket = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
-    if (serverSocket < 0) {
+    int serverSocketFd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (serverSocketFd < 0) {
         perror("[ERR] socket()");
         exit(1);
     }
+
+    // Set socket option to reuse address
+    setsockopt(serverSocketFd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int));
 
     // We want to bind our socket on IPv6 listening on all available IP addresses on port SOURCE_PORT.
     struct sockaddr_in6 srcSocket;
@@ -36,12 +40,12 @@ int main(int argc, const char* argv[]) {
     srcSocket.sin6_port = htons(SOURCE_PORT);
     memcpy(&srcSocket.sin6_addr, &in6addr_any, sizeof(in6addr_any));
 
-    if (bind(serverSocket, (struct sockaddr*)&srcSocket, sizeof(srcSocket)) != 0) {
+    if (bind(serverSocketFd, (struct sockaddr*)&srcSocket, sizeof(srcSocket)) != 0) {
         perror("[ERR] bind()");
         exit(1);
     }
 
-    if (listen(serverSocket, MAX_PENDING_CONNECTION_REQUESTS) != 0) {
+    if (listen(serverSocketFd, MAX_PENDING_CONNECTION_REQUESTS) != 0) {
         perror("[ERR] listen()");
         exit(1);
     }
@@ -49,10 +53,8 @@ int main(int argc, const char* argv[]) {
     // Get the local address at which our socket was found, for nothing more than printing it out.
     struct sockaddr_storage boundAddress;
     socklen_t boundAddressLen = sizeof(boundAddress);
-    if (getsockname(serverSocket, (struct sockaddr*)&boundAddress, &boundAddressLen) >= 0) {
-        char addrBuffer[128];
-        printSocketAddress((struct sockaddr*)&boundAddress, addrBuffer);
-        printf("[INF] Binding to %s\n", addrBuffer);
+    if (getsockname(serverSocketFd, (struct sockaddr*)&boundAddress, &boundAddressLen) >= 0) {
+        printf("[INF] Binding to %s\n", printSocketAddress((struct sockaddr*)&boundAddress));
     } else {
         perror("[WRN] Failed to getsockname()");
     }
@@ -64,14 +66,9 @@ int main(int argc, const char* argv[]) {
         exit(1);
     }
 
-    TPollerEntryHandlers handlers = {
-        .onReadable = NULL,
-        .onWriteable = NULL
-    };
-
-    TPollerEntry serverSocketEntry = poller_register_fd(poller, serverSocket, POLLER_INTEREST_READWRITE, NULL, handlers);
-    if (serverSocketEntry == NULL) {
-        perror("poller_register_fd serverSocketEntry");
+    TPollerEntry echoServerEntry = echo_register_server(poller, serverSocketFd);
+    if (echoServerEntry == NULL) {
+        perror("echo_register_server");
         exit(1);
     }
 

@@ -29,8 +29,8 @@ typedef void (*TPollerEntryCallback)(TPollerEntry entry, int fd, void* data);
  * it.
  */
 typedef struct TPollerEntryHandlers {
-    TPollerEntryCallback onReadable;
-    TPollerEntryCallback onWriteable;
+    TPollerEntryCallback on_readable;
+    TPollerEntryCallback on_writeable;
 } TPollerEntryHandlers;
 
 /**
@@ -38,9 +38,9 @@ typedef struct TPollerEntryHandlers {
  */
 typedef enum {
     POLLER_INTEREST_NOOP = 0,
-    POLLER_INTEREST_READ = EPOLLIN,
-    POLLER_INTEREST_WRITE = EPOLLOUT,
-    POLLER_INTEREST_READWRITE = EPOLLIN | EPOLLOUT,
+    POLLER_INTEREST_READ = 0x001,
+    POLLER_INTEREST_WRITE = 0x004,
+    POLLER_INTEREST_READWRITE = POLLER_INTEREST_READ | POLLER_INTEREST_WRITE,
 } TPollerInterests;
 
 /**
@@ -85,6 +85,15 @@ TPollerEntry poller_register_fd(
     void* data,
     TPollerEntryHandlers handlers
 );
+
+/**
+ * Updates the interests for a poller entry.
+ *
+ * @param entry The poller entry to update.
+ * @param interests The events of interest to set on the poller entry.
+ * @return 0 on success.
+ */
+int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests);
 
 /**
  * Waits for events to occur on any entry in the poller.

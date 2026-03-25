@@ -1,12 +1,13 @@
 #include "util.h"
 #include <arpa/inet.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <netdb.h>
 
-const char* printFamily(struct addrinfo* aip) {
-    switch (aip->ai_family) {
+#define ADDRSTR_BUFLEN 64
+#define FLAGSTR_BUFLEN 64
+
+const char* printFamily(int family) {
+    switch (family) {
         case AF_INET:
             return "IPv4";
         case AF_INET6:
@@ -20,8 +21,8 @@ const char* printFamily(struct addrinfo* aip) {
     return "unknown";
 }
 
-const char* printType(struct addrinfo* aip) {
-    switch (aip->ai_socktype) {
+const char* printType(int socktype) {
+    switch (socktype) {
         case SOCK_STREAM:
             return "stream";
         case SOCK_DGRAM:
@@ -35,8 +36,8 @@ const char* printType(struct addrinfo* aip) {
     return "unknown";
 }
 
-const char* printProtocol(struct addrinfo* aip) {
-    switch (aip->ai_protocol) {
+const char* printProtocol(int protocol) {
+    switch (protocol) {
         case 0:
             return "default";
         case IPPROTO_TCP:
@@ -50,54 +51,66 @@ const char* printProtocol(struct addrinfo* aip) {
     return "unknown";
 }
 
-void printFlags(struct addrinfo* aip) {
-    printf("flags");
-    if (aip->ai_flags == 0) {
-        printf(" 0");
+const char* printFlags(int flags) {
+    static char flagsBuf[FLAGSTR_BUFLEN];
+
+    strcpy(flagsBuf, "flags");
+    if (flags == 0) {
+        strcat(flagsBuf, " 0");
     } else {
-        if (aip->ai_flags & AI_PASSIVE)
-            printf(" passive");
-        if (aip->ai_flags & AI_CANONNAME)
-            printf(" canon");
-        if (aip->ai_flags & AI_NUMERICHOST)
-            printf(" numhost");
-        if (aip->ai_flags & AI_NUMERICSERV)
-            printf(" numserv");
-        if (aip->ai_flags & AI_V4MAPPED)
-            printf(" v4mapped");
-        if (aip->ai_flags & AI_ALL)
-            printf(" all");
+        if (flags & AI_PASSIVE)
+            strcat(flagsBuf, " passive");
+        if (flags & AI_CANONNAME)
+            strcat(flagsBuf, " canon");
+        if (flags & AI_NUMERICHOST)
+            strcat(flagsBuf, " numhost");
+        if (flags & AI_NUMERICSERV)
+            strcat(flagsBuf, " numserv");
+        if (flags & AI_V4MAPPED)
+            strcat(flagsBuf, " v4mapped");
+        if (flags & AI_ALL)
+            strcat(flagsBuf, " all");
     }
+
+    return flagsBuf;
 }
 
-char* printAddressPort(const struct addrinfo* aip, char addr[]) {
+const char* printAddressPort(int family, struct sockaddr* address) {
+    if (address == NULL)
+        return "unknown address";
+
+    static char addrBuffer[ADDRSTR_BUFLEN];
     char abuf[INET6_ADDRSTRLEN];
     const char* addrAux;
-    if (aip->ai_family == AF_INET) {
+    if (family == AF_INET) {
         struct sockaddr_in* sinp;
-        sinp = (struct sockaddr_in*)aip->ai_addr;
+        sinp = (struct sockaddr_in*)address;
         addrAux = inet_ntop(AF_INET, &sinp->sin_addr, abuf, INET_ADDRSTRLEN);
         if (addrAux == NULL)
             addrAux = "unknown";
-        strcpy(addr, addrAux);
+        strcpy(addrBuffer, addrAux);
         if (sinp->sin_port != 0) {
-            sprintf(addr + strlen(addr), ": %d", ntohs(sinp->sin_port));
+            sprintf(addrBuffer + strlen(addrBuffer), ": %d", ntohs(sinp->sin_port));
         }
-    } else if (aip->ai_family == AF_INET6) {
+    } else if (family == AF_INET6) {
         struct sockaddr_in6* sinp;
-        sinp = (struct sockaddr_in6*)aip->ai_addr;
+        sinp = (struct sockaddr_in6*)address;
         addrAux = inet_ntop(AF_INET6, &sinp->sin6_addr, abuf, INET6_ADDRSTRLEN);
         if (addrAux == NULL)
             addrAux = "unknown";
-        strcpy(addr, addrAux);
+        strcpy(addrBuffer, addrAux);
         if (sinp->sin6_port != 0)
-            sprintf(addr + strlen(addr), ": %d", ntohs(sinp->sin6_port));
+            sprintf(addrBuffer + strlen(addrBuffer), ": %d", ntohs(sinp->sin6_port));
     } else
-        strcpy(addr, "unknown");
-    return addr;
+        strcpy(addrBuffer, "unknown");
+    return addrBuffer;
 }
 
-int printSocketAddress(const struct sockaddr* address, char* addrBuffer) {
+const char* printSocketAddressWith(const struct sockaddr* address, const char separator) {
+    if (address == NULL)
+        return "unknown address";
+
+    static char addrBuffer[ADDRSTR_BUFLEN];
     void* numericAddress;
     in_port_t port;
 
@@ -112,16 +125,19 @@ int printSocketAddress(const struct sockaddr* address, char* addrBuffer) {
             break;
         default:
             strcpy(addrBuffer, "[unknown type]"); // Unhandled type
-            return 0;
+            return addrBuffer;
     }
+
     // Convert binary to printable address
     if (inet_ntop(address->sa_family, numericAddress, addrBuffer, INET6_ADDRSTRLEN) == NULL)
         strcpy(addrBuffer, "[invalid address]");
-    else {
-        if (port != 0)
-            sprintf(addrBuffer + strlen(addrBuffer), ":%u", port);
-    }
-    return 1;
+
+    sprintf(addrBuffer + strlen(addrBuffer), "%c%u", separator, port);
+    return addrBuffer;
+}
+
+const char* printSocketAddress(const struct sockaddr* address) {
+    return printSocketAddressWith(address, ':');
 }
 
 int sockAddrsEqual(const struct sockaddr* addr1, const struct sockaddr* addr2) {
