@@ -8,22 +8,22 @@
 /**
  * Internal representation of a poller entry.
  */
-typedef struct TPollerEntryInternal {
+typedef struct PollerEntryInternal {
     int epollfd;
     int fd;
     void* data;
-    TPollerEntryHandlers handlers;
-} TPollerEntryInternal;
+    PollerEntryHandlers handlers;
+} PollerEntryInternal;
 
 /**
  * Internal representation of a poller instance.
  */
-typedef struct TPollerInternal {
+typedef struct PollerInternal {
     int epollfd;
 
     struct epoll_event* epoll_event_buf;
     size_t epoll_event_buf_capacity;
-} TPollerInternal;
+} PollerInternal;
 
 /**
  * Initializes the fields in the given poller with values that, if left untouched, will be ignored
@@ -31,7 +31,7 @@ typedef struct TPollerInternal {
  *
  * Does not accept NULL poller.
  */
-static void poller_init_as_empty(TPollerInternal* poller) {
+static void poller_init_as_empty(PollerInternal* poller) {
     poller->epollfd = -1;
 
     poller->epoll_event_buf = NULL;
@@ -44,7 +44,7 @@ static void poller_init_as_empty(TPollerInternal* poller) {
  *
  * Does not accept NULL poller.
  */
-static void poller_free_ignore_empty(TPollerInternal* poller) {
+static void poller_free_ignore_empty(PollerInternal* poller) {
     if (poller->epollfd != -1) {
         close(poller->epollfd);
     }
@@ -53,8 +53,8 @@ static void poller_free_ignore_empty(TPollerInternal* poller) {
     free(poller->epoll_event_buf);
 }
 
-TPoller poller_new() {
-    TPollerInternal t;
+Poller poller_new() {
+    PollerInternal t;
     poller_init_as_empty(&t);
 
     t.epollfd = epoll_create1(0);
@@ -68,7 +68,7 @@ TPoller poller_new() {
         goto poller_new_error;
     }
 
-    TPollerInternal* p = malloc(sizeof(TPollerInternal));
+    PollerInternal* p = malloc(sizeof(PollerInternal));
     if (p == NULL) {
         goto poller_new_error;
     }
@@ -81,7 +81,7 @@ poller_new_error:
     return NULL;
 }
 
-void poller_free(TPoller poller) {
+void poller_free(Poller poller) {
     if (poller == NULL) {
         return;
     }
@@ -95,18 +95,18 @@ void poller_free(TPoller poller) {
 }
 
 
-int poller_get_fd(TPoller poller) {
+int poller_get_fd(Poller poller) {
     return poller->epollfd;
 }
 
-TPollerEntry poller_register_fd(
-    TPoller poller,
+PollerEntry poller_register_fd(
+    Poller poller,
     int fd,
-    TPollerInterests interests,
+    PollerInterests interests,
     void* data,
-    TPollerEntryHandlers handlers
+    PollerEntryHandlers handlers
 ) {
-    TPollerEntryInternal* p = malloc(sizeof(TPollerEntryInternal));
+    PollerEntryInternal* p = malloc(sizeof(PollerEntryInternal));
     if (p == NULL) {
         return NULL;
     }
@@ -128,7 +128,7 @@ TPollerEntry poller_register_fd(
     return p;
 }
 
-int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests) {
+int poller_set_entry_interests(PollerEntry entry, PollerInterests interests) {
     struct epoll_event ev;
     ev.events = interests;
     ev.data.ptr = entry;
@@ -138,7 +138,7 @@ int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests) {
     return epoll_ctl(entry->epollfd, EPOLL_CTL_MOD, entry->fd, &ev);
 }
 
-int poller_wait(TPoller poller, int timeout_ms) {
+int poller_wait(Poller poller, int timeout_ms) {
     int r = epoll_wait(
         poller->epollfd,
         poller->epoll_event_buf,
@@ -148,7 +148,7 @@ int poller_wait(TPoller poller, int timeout_ms) {
 
     for (int i = 0; i < r; i++) {
         struct epoll_event* event = &poller->epoll_event_buf[i];
-        TPollerEntryInternal* entry = (TPollerEntryInternal*) event->data.ptr;
+        PollerEntryInternal* entry = (PollerEntryInternal*) event->data.ptr;
 
         if ((event->events & EPOLLIN) != 0 && entry->handlers.on_readable != NULL) {
             entry->handlers.on_readable(entry, entry->fd, entry->data);

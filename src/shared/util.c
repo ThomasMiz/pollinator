@@ -6,7 +6,7 @@
 #define ADDRSTR_BUFLEN 64
 #define FLAGSTR_BUFLEN 64
 
-const char* printFamily(int family) {
+const char* print_family(int family) {
     switch (family) {
         case AF_INET:
             return "IPv4";
@@ -21,7 +21,7 @@ const char* printFamily(int family) {
     return "unknown";
 }
 
-const char* printType(int socktype) {
+const char* print_type(int socktype) {
     switch (socktype) {
         case SOCK_STREAM:
             return "stream";
@@ -36,7 +36,7 @@ const char* printType(int socktype) {
     return "unknown";
 }
 
-const char* printProtocol(int protocol) {
+const char* print_protocol(int protocol) {
     switch (protocol) {
         case 0:
             return "default";
@@ -51,7 +51,7 @@ const char* printProtocol(int protocol) {
     return "unknown";
 }
 
-const char* printFlags(int flags) {
+const char* print_flags(int flags) {
     static char flagsBuf[FLAGSTR_BUFLEN];
 
     strcpy(flagsBuf, "flags");
@@ -75,7 +75,7 @@ const char* printFlags(int flags) {
     return flagsBuf;
 }
 
-const char* printAddressPort(int family, struct sockaddr* address) {
+const char* print_address_port(int family, struct sockaddr* address) {
     if (address == NULL)
         return "unknown address";
 
@@ -106,7 +106,7 @@ const char* printAddressPort(int family, struct sockaddr* address) {
     return addrBuffer;
 }
 
-const char* printSocketAddressWith(const struct sockaddr* address, const char separator) {
+const char* print_socket_address_with(const struct sockaddr* address, const char separator) {
     if (address == NULL)
         return "unknown address";
 
@@ -136,11 +136,11 @@ const char* printSocketAddressWith(const struct sockaddr* address, const char se
     return addrBuffer;
 }
 
-const char* printSocketAddress(const struct sockaddr* address) {
-    return printSocketAddressWith(address, ':');
+const char* print_socket_address(const struct sockaddr* address) {
+    return print_socket_address_with(address, ':');
 }
 
-int sockAddrsEqual(const struct sockaddr* addr1, const struct sockaddr* addr2) {
+int sockaddrs_equal(const struct sockaddr* addr1, const struct sockaddr* addr2) {
     if (addr1 == NULL || addr2 == NULL)
         return addr1 == addr2;
     else if (addr1->sa_family != addr2->sa_family)

@@ -6,14 +6,14 @@
  *
  * This is a small pointer type, copies will point to the same poller instance.
  */
-typedef struct TPollerInternal *TPoller;
+typedef struct PollerInternal* Poller;
 
 /**
  * Represents a file descriptor entry in a poller instance.
  *
  * This is a small pointer type, copies will point to the same poller entry instance.
  */
-typedef struct TPollerEntryInternal *TPollerEntry;
+typedef struct PollerEntryInternal* PollerEntry;
 
 /**
  * Represents a callback on a poller entry that can handle events such as reading, writing, or
@@ -22,16 +22,17 @@ typedef struct TPollerEntryInternal *TPollerEntry;
  * @param entry The entry that had an event.
  * @param data The data associated with the entry.
  */
-typedef void (*TPollerEntryCallback)(TPollerEntry entry, int fd, void* data);
+typedef void (*PollerEntryCallback)(PollerEntry entry, int fd, void* data);
 
 /**
  * Represents the callbacks for a poller fd entry. Setting a callback to `NULL`effectively disables
  * it.
  */
-typedef struct TPollerEntryHandlers {
-    TPollerEntryCallback on_readable;
-    TPollerEntryCallback on_writeable;
-} TPollerEntryHandlers;
+typedef struct PollerEntryHandlers {
+    PollerEntryCallback on_readable;
+    PollerEntryCallback on_writeable;
+    PollerEntryCallback on_removed;
+} PollerEntryHandlers;
 
 /**
  * Enumerates the events of interest in a poller fd entry.
@@ -41,14 +42,14 @@ typedef enum {
     POLLER_INTEREST_READ = 0x001,
     POLLER_INTEREST_WRITE = 0x004,
     POLLER_INTEREST_READWRITE = POLLER_INTEREST_READ | POLLER_INTEREST_WRITE,
-} TPollerInterests;
+} PollerInterests;
 
 /**
  * Creates a new poller instance and returns it.
  *
  * If any error occurs, `NULL` is returned and `errno` is set.
  */
-TPoller poller_new();
+Poller poller_new();
 
 /**
  * Frees all resources used by the given poller instance.
@@ -59,14 +60,14 @@ TPoller poller_new();
  *
  * @param poller The poller instance.
  */
-void poller_free(TPoller poller);
+void poller_free(Poller poller);
 
 /**
  * Gets a poller's internal epoll file descriptor.
  *
  * @param poller The poller instance.
  */
-int poller_get_fd(TPoller poller);
+int poller_get_fd(Poller poller);
 
 /**
  * Registers a file descriptor in this poller with the given interests.
@@ -78,12 +79,12 @@ int poller_get_fd(TPoller poller);
  * @param handlers The event handlers for the fd entry.
  * @returns The file descriptor instance created in the poller, or `NULL` if an error occurred.
  */
-TPollerEntry poller_register_fd(
-    TPoller poller,
+PollerEntry poller_register_fd(
+    Poller poller,
     int fd,
-    TPollerInterests interests,
+    PollerInterests interests,
     void* data,
-    TPollerEntryHandlers handlers
+    PollerEntryHandlers handlers
 );
 
 /**
@@ -93,7 +94,7 @@ TPollerEntry poller_register_fd(
  * @param interests The events of interest to set on the poller entry.
  * @return 0 on success.
  */
-int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests);
+int poller_set_entry_interests(PollerEntry entry, PollerInterests interests);
 
 /**
  * Waits for events to occur on any entry in the poller.
@@ -105,6 +106,6 @@ int poller_set_entry_interests(TPollerEntry entry, TPollerInterests interests);
  * @returns The amount of fd entries updated, 0 if the timeout expired, or -1 if an error or
  *          interruption occurred (in which case `errno` is set appropriately).
  */
-int poller_wait(TPoller poller, int timeout_ms);
+int poller_wait(Poller poller, int timeout_ms);
 
 #endif

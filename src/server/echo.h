@@ -3,6 +3,6 @@
 
 #include "poller.h"
 
-TPollerEntry echo_register_server(TPoller poller, int socketFd);
+PollerEntry echo_register_server(Poller poller, int socket_fd);
 
 #endif

@@ -12,20 +12,21 @@ typedef struct {
     char* buf;
     size_t buf_size;
     size_t buf_capacity;
-} TEchoClientState;
+} EchoClientState;
 
-static void echo_accept_connection_handler(TPollerEntry entry, int fd, void* data);
+static void echo_accept_connection_handler(PollerEntry entry, int fd, void* data);
 
-static void echo_client_read_handler(TPollerEntry entry, int fd, void* data);
-static void echo_client_write_handler(TPollerEntry entry, int fd, void* data);
+static void echo_client_read_handler(PollerEntry entry, int fd, void* data);
+static void echo_client_write_handler(PollerEntry entry, int fd, void* data);
 
-TPollerEntry echo_register_server(TPoller poller, int socketFd) {
-    TPollerEntryHandlers handlers = {
+PollerEntry echo_register_server(Poller poller, int socket_fd) {
+    PollerEntryHandlers handlers = {
         .on_readable = &echo_accept_connection_handler,
-        .on_writeable = NULL
+        .on_writeable = NULL,
+        .on_removed = NULL
     };
 
-    TPollerEntry entry = poller_register_fd(poller, socketFd, POLLER_INTEREST_READ, poller, handlers);
+    PollerEntry entry = poller_register_fd(poller, socket_fd, POLLER_INTEREST_READ, poller, handlers);
     if (entry == NULL) {
         return NULL;
     }
@@ -33,37 +34,56 @@ TPollerEntry echo_register_server(TPoller poller, int socketFd) {
     return entry;
 }
 
-static void echo_accept_connection_handler(TPollerEntry entry, int fd, void* data) {
+static void echo_accept_connection_handler(PollerEntry entry, int fd, void* data) {
+    int client_socket_fd = -1;
+    EchoClientState* state = NULL;
+    char* state_buf = NULL;
+
     struct sockaddr_storage clientAddress;
     socklen_t clientAddressLen = sizeof(clientAddress);
-    int clientSocketFd = accept(fd, (struct sockaddr*) &clientAddress, &clientAddressLen);
-    if (clientSocketFd < 0) {
+    client_socket_fd = accept(fd, (struct sockaddr*) &clientAddress, &clientAddressLen);
+    if (client_socket_fd < 0) {
         perror("echo_accept_connection_handler: accept");
-        return;
+        goto echo_accept_connection_handler_error;
     }
 
-    // TODO: error handling? lol
-    TEchoClientState* state = malloc(sizeof(TEchoClientState));
+    state = malloc(sizeof(EchoClientState));
+    if (state == NULL) {
+        perror("echo_accept_connection_handler: malloc state");
+        goto echo_accept_connection_handler_error;
+    }
 
     size_t capacity = CLIENT_BUFFER_CAPACITY;
-    state->buf = malloc(capacity);
+    state_buf = malloc(capacity);
+    if (state_buf == NULL) {
+        perror("echo_accept_connection_handler: malloc state buf");
+        goto echo_accept_connection_handler_error;
+    }
+
+    state->buf = state_buf;
     state->buf_size = 0;
     state->buf_capacity = capacity;
 
-    TPoller poller = (TPoller) data;
+    Poller poller = (Poller) data;
 
-    TPollerEntryHandlers handlers = {
+    PollerEntryHandlers handlers = {
         .on_readable = &echo_client_read_handler,
-        .on_writeable = &echo_client_write_handler
+        .on_writeable = &echo_client_write_handler,
+        .on_removed = NULL
     };
 
-    poller_register_fd(poller, clientSocketFd, POLLER_INTEREST_READ, state, handlers);
+    poller_register_fd(poller, client_socket_fd, POLLER_INTEREST_READ, state, handlers);
+    printf("Received new connection from %s\n", print_socket_address((struct sockaddr*) &clientAddress));
+    return;
 
-    printf("Received new connection from %s\n", printSocketAddress((struct sockaddr*) &clientAddress));
+echo_accept_connection_handler_error:
+    if (client_socket_fd >= 0) close(client_socket_fd);
+    free(state);
+    free(state_buf);
 }
 
-static TPollerInterests calc_interests_for(const TEchoClientState* state) {
-    TPollerInterests r = POLLER_INTEREST_NOOP;
+static PollerInterests calc_interests_for(const EchoClientState* state) {
+    PollerInterests r = POLLER_INTEREST_NOOP;
 
     if (state->buf_size > 0) {
         r |= POLLER_INTEREST_WRITE;
@@ -76,8 +96,8 @@ static TPollerInterests calc_interests_for(const TEchoClientState* state) {
     return r;
 }
 
-static void echo_client_read_handler(TPollerEntry entry, int fd, void* data) {
-    TEchoClientState* state = (TEchoClientState*) data;
+static void echo_client_read_handler(PollerEntry entry, int fd, void* data) {
+    EchoClientState* state = (EchoClientState*) data;
     // TODO: error handling here too lmao
     ssize_t amount_read = read(fd, &state->buf[state->buf_size], state->buf_capacity - state->buf_size);
     if (amount_read == 0) {
@@ -90,8 +110,8 @@ static void echo_client_read_handler(TPollerEntry entry, int fd, void* data) {
     poller_set_entry_interests(entry, calc_interests_for(state));
 }
 
-static void echo_client_write_handler(TPollerEntry entry, int fd, void* data) {
-    TEchoClientState* state = (TEchoClientState*) data;
+static void echo_client_write_handler(PollerEntry entry, int fd, void* data) {
+    EchoClientState* state = (EchoClientState*) data;
 
     ssize_t amount_written = write(fd, state->buf, state->buf_size);
     if (amount_written < 0) {
