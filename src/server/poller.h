@@ -17,7 +17,7 @@ typedef struct PollerEntryInternal* PollerEntry;
 
 /**
  * Represents a callback on a poller entry that can handle events such as reading, writing, or
- * closing.
+ * freeing.
  * 
  * @param entry The entry that had an event.
  * @param data The data associated with the entry.
