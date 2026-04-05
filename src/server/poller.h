@@ -31,7 +31,7 @@ typedef void (*PollerEntryCallback)(PollerEntry entry, int fd, void* data);
 typedef struct PollerEntryHandlers {
     PollerEntryCallback on_readable;
     PollerEntryCallback on_writeable;
-    PollerEntryCallback on_removed;
+    PollerEntryCallback on_freeing;
 } PollerEntryHandlers;
 
 /**
@@ -54,20 +54,15 @@ Poller poller_new();
 /**
  * Frees all resources used by the given poller instance.
  *
- * All entries from this poller are freed too and should no longer be used.
+ * All remaining entries from this poller are freed too and should no longer be used. The freeing
+ * callback for each entry will be called, but their file descriptors will not be automatically
+ * closed (if you wish to close them, you must do so manually, for example in the callback).
  *
  * Does nothing when the poller is `NULL`.
  *
  * @param poller The poller instance.
  */
 void poller_free(Poller poller);
-
-/**
- * Gets a poller's internal epoll file descriptor.
- *
- * @param poller The poller instance.
- */
-int poller_get_fd(Poller poller);
 
 /**
  * Registers a file descriptor in this poller with the given interests.
@@ -86,6 +81,14 @@ PollerEntry poller_register_fd(
     void* data,
     PollerEntryHandlers handlers
 );
+
+/**
+ * Removes an entry from its poller.
+ *
+ * If the poller is currently in the middle of a `poller_wait` call, the entry is not immediatly
+ * removed but rather marked for removal at the end of the polling cycle.
+ */
+int poller_unregister(PollerEntry entry);
 
 /**
  * Updates the interests for a poller entry.

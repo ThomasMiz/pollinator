@@ -1,6 +1,8 @@
 #include <stdlib.h>
 #include <unistd.h>
+#include <stdio.h>
 #include <sys/epoll.h>
+#include <stdbool.h>
 #include "poller.h"
 
 #define DEFAULT_EPOLL_EVENT_BUF_CAPACITY 16
@@ -9,10 +11,15 @@
  * Internal representation of a poller entry.
  */
 typedef struct PollerEntryInternal {
-    int epollfd;
+    Poller poller;
     int fd;
     void* data;
+    PollerInterests current_interests;
+    bool remove_requested;
     PollerEntryHandlers handlers;
+
+    struct PollerEntryInternal* linkedlist_prev;
+    struct PollerEntryInternal* linkedlist_next;
 } PollerEntryInternal;
 
 /**
@@ -20,10 +27,106 @@ typedef struct PollerEntryInternal {
  */
 typedef struct PollerInternal {
     int epollfd;
+    bool is_polling;
 
     struct epoll_event* epoll_event_buf;
     size_t epoll_event_buf_capacity;
+
+    // Linked list of all active entries
+    PollerEntryInternal* active_linkedlist_first;
+    PollerEntryInternal* active_linkedlist_last;
+
+    // Linked list of entries pending freeing
+    PollerEntryInternal* freeing_linkedlist_first;
+    PollerEntryInternal* freeing_linkedlist_last;
 } PollerInternal;
+
+// Note: when unregistering entries from the poller, we need to check whether the poller is
+// currently in the middle of a `poller_wait` call because we want to avoid two things:
+//   1. Avoid freeing the entry while it is still in use (wait for the callback handlers to return)
+//   2. Avoid freeing an entry that is being pointed to by a `struct epoll_event*`'s `ptr` field
+//      that may have been returned by `epoll_wait` and thus may be next in the loop (freeing this
+//      entry would thus cause an use-after-free once the loop advances).
+// The way we handle these scenarios is with a _pending freeing list_. When an entry is
+// unregistered in the middle of a `poller_wait` call, we unregister it from the epoll but instead
+// of immediately freeing everything, we queue that operation to a list.
+
+/**
+ * Removes an poller entry from a linked list. If the entry does not belong to the linked list from
+ * the owner fields, the behavior is undefined.
+ *
+ * The entry's fields are not modified, only the surrounding entries and/or the owner's `first` or
+ * `last` fields.
+ */
+static void linkedlist_remove_entry(
+    PollerEntryInternal** owner_first,
+    PollerEntryInternal** owner_last,
+    PollerEntryInternal* entry
+) {
+    if (entry->linkedlist_prev == NULL) {
+        *owner_first = entry->linkedlist_next;
+    } else {
+        entry->linkedlist_prev->linkedlist_next = entry->linkedlist_next;
+    }
+
+    if (entry->linkedlist_next == NULL) {
+        *owner_last = entry->linkedlist_prev;
+    } else {
+        entry->linkedlist_next->linkedlist_prev = entry->linkedlist_prev;
+    }
+}
+
+/**
+ * Removes the first poller entry from a linked list and returns it. Returns `NULL` if the list is
+ * empty.
+ *
+ * The entry's fields are not modified, only the surrounding entries and/or the owner's `first` or
+ * `last` fields.
+ */
+static PollerEntry linkedlist_pop_first_entry(
+    PollerEntryInternal** owner_first,
+    PollerEntryInternal** owner_last
+) {
+    if (*owner_first == NULL) {
+        return NULL;
+    }
+
+    PollerEntry entry = *owner_first;
+
+    *owner_first = entry->linkedlist_next;
+
+    if (entry->linkedlist_next == NULL) {
+        *owner_last = NULL;
+    } else {
+        entry->linkedlist_next->linkedlist_prev = NULL;
+    }
+
+    return entry;
+}
+
+/**
+ * Adds a poller entry to the end of a linked list.
+ *
+ * The entry's current `next` and `prev` field values are ignored and overwritten.
+ */
+static void linkedlist_add_entry_last(
+    PollerEntryInternal** owner_first,
+    PollerEntryInternal** owner_last,
+    PollerEntryInternal* entry
+) {
+    if (*owner_last != NULL) {
+        (*owner_last)->linkedlist_next = entry;
+    }
+
+    entry->linkedlist_prev = *owner_last;
+    entry->linkedlist_next = NULL;
+
+    *owner_last = entry;
+
+    if (*owner_first == NULL) {
+        *owner_first = entry;
+    }
+}
 
 /**
  * Initializes the fields in the given poller with values that, if left untouched, will be ignored
@@ -33,9 +136,15 @@ typedef struct PollerInternal {
  */
 static void poller_init_as_empty(PollerInternal* poller) {
     poller->epollfd = -1;
+    poller->is_polling = false;
 
     poller->epoll_event_buf = NULL;
     poller->epoll_event_buf_capacity = 0;
+
+    poller->active_linkedlist_first = NULL;
+    poller->active_linkedlist_last = NULL;
+    poller->freeing_linkedlist_first = NULL;
+    poller->freeing_linkedlist_last = NULL;
 }
 
 /**
@@ -81,22 +190,51 @@ poller_new_error:
     return NULL;
 }
 
+static void poller_free_entry_data(PollerEntry entry) {
+    if (entry->handlers.on_freeing != NULL) {
+        entry->handlers.on_freeing(entry, entry->fd, entry->data);
+    }
+
+    // Allows `poller_free_entry_data` to be called multiple times without double-freeing.
+    entry->handlers.on_freeing = NULL;
+}
+
+static void poller_free_entry(PollerEntry entry) {
+    poller_free_entry_data(entry);
+    free(entry);
+}
+
 void poller_free(Poller poller) {
     if (poller == NULL) {
         return;
     }
 
-    // TODO: What should we do with existing fd entries? Some options:
-    //  - Ignore them, the user should ensure the poller is empty or manually handle remaining fds and their data?
-    //  - Close them and call the close callback?
+    if (poller->is_polling) {
+        fprintf(stderr, "Poller error: called poller_free in the middle of a poller wait");
+        return;
+    }
+
+    // Mark all entries for removal, just as safeguard if a callback handler calls another method
+    // on the same poller.
+    PollerEntry entry = poller->active_linkedlist_first;
+    while (entry != NULL) {
+        entry->remove_requested = true;
+        entry = entry->linkedlist_next;
+    }
+
+    // With all the entries marked, now actually free them.
+    entry = poller->active_linkedlist_first;
+    while (entry != NULL) {
+        PollerEntry next = entry->linkedlist_next;
+        poller_free_entry(entry);
+        entry = next;
+    }
+
+    // Note: we don't need to free the entries in the `freeing_linkedlist_first` list because it is
+    // only non-null during a `poller_wait` call.
 
     poller_free_ignore_empty(poller);
     free(poller);
-}
-
-
-int poller_get_fd(Poller poller) {
-    return poller->epollfd;
 }
 
 PollerEntry poller_register_fd(
@@ -121,24 +259,84 @@ PollerEntry poller_register_fd(
         return NULL;
     }
 
-    p->epollfd = poller->epollfd;
+    p->poller = poller;
     p->fd = fd;
     p->data = data;
+    p->current_interests = interests;
+    p->remove_requested = false;
     p->handlers = handlers;
+
+    linkedlist_add_entry_last(&poller->active_linkedlist_first, &poller->active_linkedlist_last, p);
+
     return p;
 }
 
+int poller_unregister(PollerEntry entry) {
+    if (entry == NULL) {
+        return 0;
+    }
+
+    if (entry->remove_requested) {
+        fprintf(stderr, "Poller warning: called poller_unregister with an entry already unregistered (possible use-after-free!)");
+        return -1;
+    }
+
+    entry->remove_requested = true;
+
+    Poller poller = entry->poller;
+    linkedlist_remove_entry(&poller->active_linkedlist_first, &poller->active_linkedlist_last, entry);
+
+    struct epoll_event ev_ignored;
+    int r = epoll_ctl(poller->epollfd, EPOLL_CTL_DEL, entry->fd, &ev_ignored);
+
+    if (entry->poller->is_polling) {
+        // Queue the entry for freeing once the polling cycle is over
+        linkedlist_add_entry_last(&poller->freeing_linkedlist_first, &poller->freeing_linkedlist_last, entry);
+    } else {
+        // Free the entry immediately
+        poller_free_entry(entry);
+    }
+
+    return r;
+}
+
 int poller_set_entry_interests(PollerEntry entry, PollerInterests interests) {
+    if (entry->remove_requested) {
+        fprintf(stderr, "Poller warning: ignoring poller_set_entry_interest for entry whose removal was requested");
+        return -1;
+    }
+
+    if (entry->current_interests == interests) {
+        return 0;
+    }
+
     struct epoll_event ev;
     ev.events = interests;
     ev.data.ptr = entry;
 
-    // TODO: Avoid syscall if interests haven't changed
+    int r = epoll_ctl(entry->poller->epollfd, EPOLL_CTL_MOD, entry->fd, &ev);
+    if (r == 0) {
+        entry->current_interests = interests;
+    }
 
-    return epoll_ctl(entry->epollfd, EPOLL_CTL_MOD, entry->fd, &ev);
+    return r;
+}
+
+static void poller_handle_entries_pending_removal(Poller poller) {
+    while (poller->freeing_linkedlist_first != NULL) {
+        PollerEntry entry = linkedlist_pop_first_entry(&poller->freeing_linkedlist_first, &poller->freeing_linkedlist_last);
+        poller_free_entry(entry);
+    }
 }
 
 int poller_wait(Poller poller, int timeout_ms) {
+    if (poller->is_polling) {
+        fprintf(stderr, "Poller error: called poller_wait when already in the middle of a poller wait");
+        return -1;
+    }
+
+    poller->is_polling = true;
+
     int r = epoll_wait(
         poller->epollfd,
         poller->epoll_event_buf,
@@ -150,14 +348,24 @@ int poller_wait(Poller poller, int timeout_ms) {
         struct epoll_event* event = &poller->epoll_event_buf[i];
         PollerEntryInternal* entry = (PollerEntryInternal*) event->data.ptr;
 
-        if ((event->events & EPOLLIN) != 0 && entry->handlers.on_readable != NULL) {
+        if (!entry->remove_requested && (event->events & EPOLLIN) != 0 && entry->handlers.on_readable != NULL) {
             entry->handlers.on_readable(entry, entry->fd, entry->data);
         }
 
-        if ((event->events & EPOLLOUT) != 0 && entry->handlers.on_writeable != NULL) {
+        if (!entry->remove_requested && (event->events & EPOLLOUT) != 0 && entry->handlers.on_writeable != NULL) {
             entry->handlers.on_writeable(entry, entry->fd, entry->data);
+        }
+
+        if (entry->remove_requested) {
+            poller_free_entry_data(entry);
         }
     }
 
+    // Note: unregistered entries may have had their data already freed or not. If an entry was
+    // removed during its callback handlers, then its data was removed immediately after (before
+    // processing the next entry). Otherwise, its data is freed while draining the freeing queue.
+    poller_handle_entries_pending_removal(poller);
+
+    poller->is_polling = false;
     return r;
 }

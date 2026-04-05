@@ -18,12 +18,13 @@ static void echo_accept_connection_handler(PollerEntry entry, int fd, void* data
 
 static void echo_client_read_handler(PollerEntry entry, int fd, void* data);
 static void echo_client_write_handler(PollerEntry entry, int fd, void* data);
+static void echo_client_free_handler(PollerEntry entry, int fd, void* data);
 
 PollerEntry echo_register_server(Poller poller, int socket_fd) {
     PollerEntryHandlers handlers = {
         .on_readable = &echo_accept_connection_handler,
         .on_writeable = NULL,
-        .on_removed = NULL
+        .on_freeing = NULL
     };
 
     PollerEntry entry = poller_register_fd(poller, socket_fd, POLLER_INTEREST_READ, poller, handlers);
@@ -69,7 +70,7 @@ static void echo_accept_connection_handler(PollerEntry entry, int fd, void* data
     PollerEntryHandlers handlers = {
         .on_readable = &echo_client_read_handler,
         .on_writeable = &echo_client_write_handler,
-        .on_removed = NULL
+        .on_freeing = &echo_client_free_handler
     };
 
     poller_register_fd(poller, client_socket_fd, POLLER_INTEREST_READ, state, handlers);
@@ -98,13 +99,22 @@ static PollerInterests calc_interests_for(const EchoClientState* state) {
 
 static void echo_client_read_handler(PollerEntry entry, int fd, void* data) {
     EchoClientState* state = (EchoClientState*) data;
-    // TODO: error handling here too lmao
     ssize_t amount_read = read(fd, &state->buf[state->buf_size], state->buf_capacity - state->buf_size);
-    if (amount_read == 0) {
-        // TODO: handle eof xd
+
+    if (amount_read < 0) {
+        poller_unregister(entry);
+        close(fd);
+        perror("echo_client_read_handler: read buf");
     }
 
-    printf("Received %ld bytes from client\n", amount_read);
+    if (amount_read == 0) {
+        poller_unregister(entry);
+        close(fd);
+        printf("Received EOF from echo client\n");
+        return;
+    }
+
+    printf("Received %ld bytes from echo client\n", amount_read);
 
     state->buf_size += amount_read;
     poller_set_entry_interests(entry, calc_interests_for(state));
@@ -114,8 +124,11 @@ static void echo_client_write_handler(PollerEntry entry, int fd, void* data) {
     EchoClientState* state = (EchoClientState*) data;
 
     ssize_t amount_written = write(fd, state->buf, state->buf_size);
+
     if (amount_written < 0) {
-        // TODO: handle errors kek
+        poller_unregister(entry);
+        close(fd);
+        perror("echo_client_write_handler: write buf");
     }
 
     printf("Written %ld bytes to client\n", amount_written);
@@ -128,4 +141,11 @@ static void echo_client_write_handler(PollerEntry entry, int fd, void* data) {
     }
 
     poller_set_entry_interests(entry, calc_interests_for(state));
+}
+
+static void echo_client_free_handler(PollerEntry entry, int fd, void* data) {
+    EchoClientState* state = (EchoClientState*) data;
+
+    free(state->buf);
+    free(state);
 }
